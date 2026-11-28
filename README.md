@@ -4,15 +4,15 @@ A synthetic local payment-processing service with an order API, Kafka ingestion 
 
 ## Requirements
 
-- Java 21, Maven 3.9+, Docker Compose v2, Python 3.10+.
-- Free local ports 5432, 9092 and 8080. Docker images and Maven dependencies require network access on first setup.
+- Java 21, Docker Compose v2, Python 3.10+. Gradle is provided by the included wrapper (`./gradlew`).
+- Free local ports 5432, 9092 and 8080. Docker images and Gradle dependencies require network access on first setup.
 
 ## Run
 
 ```sh
 docker compose up -d --wait
-mvn test
-mvn spring-boot:run -Dspring-boot.run.profiles=lab
+./gradlew test
+./gradlew bootRun --args='--spring.profiles.active=lab'
 ```
 
 Wait for the application startup and Kafka consumer partition assignment. In a second terminal:
@@ -52,13 +52,21 @@ Each order represents one intended full-amount payment; the sample event model c
 
 ## Source layout
 
-- `order/`: order creation and lookup.
-- `payment/`: event model, consumer, transactional processing, persistence, publication and query API.
+Application code lives under `src/main/java/com/example/payments/`:
+
+- `controller/`: REST API for orders and payments, plus the lab-only failure injection and replay endpoints.
+- `service/`: transactional payment processing and the lab failure probe.
+- `repository/`: JDBC persistence for orders and payment transactions.
+- `model/`: persisted order and payment transaction records.
+- `dto/`: API request bodies and the payment event payload.
+- `messaging/`: Kafka consumer and publisher.
 - `config/`: Kafka topics and retry configuration.
-- `lab/`: controlled failure injection and replay utilities.
-- `db/migration/`: database schema.
+
+Other locations:
+
+- `src/main/resources/db/migration/`: database schema.
+- `src/test/java/`: baseline unit tests for valid and invalid business requests.
 - `tools/`: raw observation and database inspection helpers.
-- `src/test/`: baseline unit tests for valid and invalid business requests.
 
 ## Reset
 

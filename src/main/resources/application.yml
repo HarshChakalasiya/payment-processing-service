@@ -5,7 +5,7 @@ spring:
   application:
     name: payment-processing-platform
   datasource:
-    url: ${DB_URL:jdbc:postgresql://localhost:5432/payments}
+    url: ${DB_URL:jdbc:postgresql://localhost:5433/payments}
     username: ${DB_USER:localdemo}
     password: ${DB_PASSWORD:localdemo}
     hikari:
