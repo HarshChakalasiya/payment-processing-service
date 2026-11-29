@@ -23,6 +23,16 @@ public class PaymentService {
         if (order.amount().compareTo(event.amount()) != 0 || !order.currency().equals(event.currency())) {
             throw new IllegalArgumentException("Payment does not match order amount or currency");
         }
-        return payments.insert(event);
+        var transaction = payments.insert(event);
+        if (!matchesEvent(transaction, event)) {
+            throw new IllegalArgumentException("Conflicting payment details for paymentId " + event.paymentId());
+        }
+        return transaction;
+    }
+
+    private boolean matchesEvent(PaymentTransaction transaction, PaymentEvent event) {
+        return transaction.orderId().equals(event.orderId())
+                && transaction.amount().compareTo(event.amount()) == 0
+                && transaction.currency().equals(event.currency());
     }
 }

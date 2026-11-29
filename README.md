@@ -50,6 +50,21 @@ docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-s
 
 Each order represents one intended full-amount payment; the sample event model carries both a transport event ID and a business payment ID. The baseline validates the amount/currency against the stored order. Completion publication is a separate action. The lab does not implement refunds or inventory services.
 
+## Payment idempotency
+
+- **Business identity**: Idempotency is keyed by `paymentId` (`payment_transaction.payment_id`), enforced in PostgreSQL via `uq_payment_transaction_payment_id` (`V2__payment_idempotency.sql`). Transport-level retries using either the same `eventId` or a newly generated `eventId` for the same `paymentId` resolve to the same business payment.
+- **Concurrency-safe persistence**: `PaymentRepository.insert` uses atomic `INSERT ... ON CONFLICT (payment_id) DO NOTHING RETURNING ...` and falls back to `findByPaymentId` only on conflict, avoiding extra queries or row locks on the normal path while preserving the original `PaymentTransaction.id`.
+- **Conflict detection**: `PaymentService.process` verifies that an existing transaction for `paymentId` matches the incoming `orderId`, `amount`, and `currency`, rejecting conflicting payloads with `IllegalArgumentException`.
+- **Retry and completion semantics**: `PaymentListener` acknowledges Kafka records only after `PaymentService.process` commits and `PaymentPublisher.completed` succeeds. If processing fails after the database commit (such as `FailureProbe`), Kafka redelivery reuses the persisted `PaymentTransaction` and publishes `payment.completed` without creating duplicate financial rows (`payment.completed` delivery is at-least-once, not exactly-once).
+- **Migration safety**: `V2__payment_idempotency.sql` checks for pre-existing duplicate `payment_id` rows and aborts migration explicitly rather than deleting or altering historical financial records.
+
+Verify unit, database-backed concurrency, conflict, and Kafka retry scenarios with Docker Compose running:
+
+```sh
+docker compose up -d --wait
+./gradlew test
+```
+
 ## Source layout
 
 Application code lives under `src/main/java/com/example/payments/`:
