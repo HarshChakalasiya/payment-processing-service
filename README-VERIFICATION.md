@@ -117,6 +117,102 @@ Wait for the Kafka partition assignment log lines. Then in terminal 2:
 curl -s http://127.0.0.1:8080/actuator/health        # {"status":"UP"}
 ```
 
+### 3a. Manual testing through Swagger UI
+
+Open <http://127.0.0.1:8080/swagger-ui.html>. The app must be running with the `lab` profile (step 3), otherwise the `/lab/*` endpoints are missing. Use the port you started the app on if it isn't 8080.
+
+#### How to read the results
+
+- `POST /payments/requests` always returns **202** when the message is published to Kafka. It does not say whether the payment was accepted. The consumer processes it asynchronously.
+- The result is what `GET /payments/orders/{orderId}` returns about 5 seconds later, plus the app log in terminal 1.
+- A rejected event is retried twice, 500 ms apart, before the consumer gives up. So a rejection appears in the log after roughly 1 second, followed by a line like `Backoff FixedBackOff{interval=500, ...} exhausted for payment.requested-N@offset`.
+
+#### Preparation
+
+Generate UUIDs in a terminal. Each scenario below says which ones to use:
+
+```sh
+uuidgen | tr A-Z a-z        # run once per UUID you need; use a fresh set for every run
+```
+
+In Swagger, call `POST /orders` three times and note each returned `id`:
+
+| Name | Body |
+| --- | --- |
+| `ORDER_A` | `{"amount": 49.99, "currency": "INR"}` |
+| `ORDER_B` | `{"amount": 89.99, "currency": "USD"}` |
+| `ORDER_C` | `{"amount": 10.00, "currency": "INR"}` |
+
+Request bodies below use the shape of `POST /payments/requests`. `<...>` means a value you fill in:
+
+```json
+{"eventId": "<EVT>", "paymentId": "<PAY>", "orderId": "<order id>", "amount": 49.99, "currency": "INR"}
+```
+
+#### Scenario checks
+
+**1. Normal valid payment.** Send with new `EVT_1` and `PAY_1`, `ORDER_A`, `49.99`, `INR`. Then `GET /payments/orders/{ORDER_A}`.
+- Expected: exactly 1 transaction. Note its `id` as `TX_1`.
+
+**2. Unknown order.** Send with new `EVT`/`PAY`, a **random UUID** as `orderId`, `49.99`, `INR`. Then `GET /payments/orders/{that random UUID}`.
+- Expected: `[]`.
+- Expected log: `Unknown order`.
+
+**3. Amount mismatch.** Send with new `EVT`/`PAY`, `ORDER_C`, amount `11.00`, `INR`. Then `GET` for `ORDER_C`.
+- Expected: `[]`.
+- Expected log: `Payment does not match order amount or currency`.
+
+**4. Currency mismatch.** Send with new `EVT`/`PAY`, `ORDER_C`, `10.00`, currency `USD`. Then `GET` for `ORDER_C`.
+- Expected: `[]` (still empty).
+- Expected log: `Payment does not match order amount or currency`.
+
+**5. Sequential duplicates.** Execute scenario 1's request (same `EVT_1`, `PAY_1`) two more times, so it has been sent 3 times in total. Then `GET` for `ORDER_A`.
+- Expected: still exactly 1 transaction, with the same `id` as `TX_1`.
+- Expected log: `Received event=<EVT_1>` and `Processed event=<EVT_1> ...` three times, all with the same `transaction=` value.
+
+**6. Different event IDs, same business payment.** Send with a **new** `EVT_2` and the **same** `PAY_1`, `ORDER_A`, `49.99`, `INR`. Then `GET` for `ORDER_A`.
+- Expected: still exactly 1 transaction, `id` equal to `TX_1`. Its `eventId` is still `EVT_1`, the first event's.
+
+**7. Repeated delivery from several partitions.** Call `POST /lab/replay` six times. Use `key` values `src-a` to `src-f`, one per call, and the same body each time, with new `EVT_3`/`PAY_3`, `ORDER_C`, `10.00`, `INR`. Then `GET` for `ORDER_C`.
+- Expected: exactly 1 transaction.
+- Expected log: `Received event=<EVT_3>` six times.
+- Limit: clicking Execute by hand is sequential, so this does not produce real simultaneous processing. For true concurrency use `python3 tools/observe.py concurrent --count 12` (step 4) and the automated tests in step 1.
+
+**8. Conflicting details on an existing payment identity.** Send with a new `EVT`, the **same** `PAY_1`, but `ORDER_B`, `89.99`, `USD`. Then `GET` for `ORDER_B`, and `GET` for `ORDER_A`.
+- Expected: `ORDER_B` is `[]`. `ORDER_A` still has 1 transaction (`TX_1`).
+- Expected log: `Conflicting payment details for paymentId <PAY_1>`.
+
+**8b. Same payment ID, same order, different amount.** Send with a new `EVT`, the same `PAY_1`, `ORDER_A`, amount `99.99`, `INR`. Then `GET` for `ORDER_A`.
+- Expected: still 1 transaction.
+- Expected log: `Payment does not match order amount or currency`. The existing order check rejects this one before the idempotency check runs.
+
+**9. Independent valid payments.** Send with new `EVT`/`PAY` for `ORDER_B` (`89.99`, `USD`). Then `GET` for `ORDER_B`.
+- Expected: 1 transaction with an `id` different from `TX_1`, while `ORDER_A` still has its single transaction.
+- Note: uniqueness is on `payment_id` only. A second payment with a different `paymentId` on the same order is treated as a separate payment. No test covers that case.
+
+**10. Interruption after the database commit, then retry.** Create a new order `ORDER_D` (`49.99`, `INR`) and generate new `EVT_4` and `PAY_4`.
+1. `POST /lab/interrupt/{eventId}` with `EVT_4` and body `{}`. Expect 204.
+2. `POST /payments/requests` with `EVT_4`, `PAY_4`, `ORDER_D`, `49.99`, `INR`.
+3. Wait about 5 seconds, then `GET` for `ORDER_D`.
+- Expected: exactly 1 transaction.
+- Expected log: `Received event=<EVT_4>` twice, and `Processed event=<EVT_4> ...` once. The first attempt fails after the commit, and the retry reuses the stored transaction.
+- The completion event can't be seen in Swagger. Check it with the Kafka console consumer command in step 6, using `ORDER_D`. Expect at least one message whose `id` equals the transaction `id` from the `GET`. Extra copies with the same `id` are possible if more than one app instance is running.
+
+**11. Retrieval and reuse of an existing transaction.** This is covered by scenarios 5, 6 and 10. Every repeat returns the original transaction `id`, not a new one.
+
+**12. Real database failures are not treated as duplicates.** Swagger can't cause a genuine database failure without stopping the database. This is covered only by the automated tests `genuineDatabaseFailurePropagatesAndIsNotTreatedAsDuplicate` and `genuineDatabaseFailuresPropagateAndAreNotSilentlyTreatedAsDuplicates` (step 1).
+
+#### Final check
+
+After the scenarios, confirm no business payment has more than one row:
+
+```sh
+docker compose exec -T postgres psql -U localdemo -d payments -c \
+  "SELECT payment_id, count(*) FROM payment_transaction GROUP BY payment_id HAVING count(*) > 1;"
+```
+
+Expected: `(0 rows)`.
+
 ## 4. Scenario checks with the observer
 
 Each command creates fresh orders and prints the transaction rows seen after `--settle` seconds. Increase `--settle` if a count shows 0, because the consumer may not have caught up.

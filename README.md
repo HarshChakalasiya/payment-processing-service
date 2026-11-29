@@ -48,6 +48,8 @@ docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-s
 - `POST /payments/requests` — body with `eventId`, `paymentId`, `orderId` (UUID strings), `amount`, `currency`; returns 202 after broker publication, not payment completion.
 - `GET /payments/orders/{orderId}` — recorded transaction rows.
 
+Interactive API docs for manual testing are served by the running app: Swagger UI at <http://127.0.0.1:8080/swagger-ui.html> and the OpenAPI document at `/v3/api-docs`. The `/lab/*` endpoints only appear when the `lab` profile is active.
+
 Each order represents one intended full-amount payment; the sample event model carries both a transport event ID and a business payment ID. The baseline validates the amount/currency against the stored order. Completion publication is a separate action. The lab does not implement refunds or inventory services.
 
 ## Payment idempotency
